@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Garbage Reporter — Live Location</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+  <style>
+    body,html {height:100%;margin:0;font-family:Arial,Helvetica,sans-serif;}
+    .container{max-width:980px;margin:12px auto;padding:12px}
+    .hidden{display:none}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    #map{height:420px;border-radius:8px;border:1px solid #ddd}
+    input,button{padding:10px;border-radius:8px;border:1px solid #ccc}
+    button{background:#0b78d1;color:#fff;border:none;cursor:pointer}
+    .small{font-size:13px;color:#555}
+    .reports {display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin-top:10px}
+    .report-card{background:#fff;padding:8px;border-radius:8px;border:1px solid #eee}
+    img.thumb{width:100%;height:90px;object-fit:cover;border-radius:6px}
+    header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h2>Garbage Reporter (Live Location)</h2>
+      <div id="userArea" class="small"></div>
+    </header>
+
+    <!-- LOGIN -->
+    <div id="loginBox">
+      <div style="max-width:360px">
+        <input id="userInput" placeholder="Enter a username" />
+        <input id="passInput" type="password" placeholder="Enter a password" />
+        <div style="height:8px"></div>
+        <button id="loginBtn">Login & Open Map</button>
+        <div class="small" style="margin-top:8px">Demo auth — any username/password. Stored only locally.</div>
+      </div>
+    </div>
+
+    <!-- REPORT UI -->
+    <div id="appBox" class="hidden">
+      <div class="row" style="margin-bottom:8px">
+        <div style="flex:1">
+          <div id="map">Map loading…</div>
+          <div class="small" style="margin-top:6px">
+            <span id="coords">Waiting for GPS…</span> · <span id="accuracy"></span>
+          </div>
+        </div>
+
+        <aside style="width:320px;min-width:260px">
+          <div style="background:#fff;padding:10px;border-radius:8px;border:1px solid #eee">
+            <div class="small"><strong>Selected point:</strong></div>
+            <div id="selectedPoint" class="small" style="margin:6px 0">Using your live GPS by default</div>
+
+            <label class="small">Photo (required)</label>
+            <input id="photoInput" type="file" accept="image/*" />
+            <div id="photoPreview" style="margin-top:8px"></div>
+
+            <div style="margin-top:10px;display:flex;gap:8px">
+              <button id="submitBtn">Submit Report</button>
+              <button id="logoutBtn" style="background:#eee;color:#111;border:1px solid #ddd">Logout</button>
+            </div>
+            <div class="small" style="margin-top:10px;color:#777">
+              Photos are stored locally (demo). For production use cloud storage (Firebase / S3).
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <strong class="small">Recent reports</strong>
+            <div id="reports" class="reports"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // ---------- storage keys ----------
+    const KEY_REPORTS = 'gr_reports_v1';
+    const KEY_HASHES = 'gr_photo_hashes_v1';
+    const KEY_USER = 'gr_user_v1';
+
+    // ---------- elements ----------
+    const loginBox = document.getElementById('loginBox');
+    const appBox = document.getElementById('appBox');
+    const loginBtn = document.getElementById('loginBtn');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const userArea = document.getElementById('userArea');
+    const coordsEl = document.getElementById('coords');
+    const accuracyEl = document.getElementById('accuracy');
+    const selectedPointEl = document.getElementById('selectedPoint');
+    const photoInput = document.getElementById('photoInput');
+    const photoPreview = document.getElementById('photoPreview');
+    const submitBtn = document.getElementById('submitBtn');
+    const reportsEl = document.getElementById('reports');
+
+    // ---------- map + tracking ----------
+    let map, userMarker, accuracyCircle, watchId;
+    let firstCenter = true;
+    let livePos = null; // {lat, lng, accuracy}
+    let manualPoint = null; // if user clicks map to choose another point
+
+    // ---------- helpers ----------
+    function loadJSON(key){ try{ return JSON.parse(localStorage.getItem(key) || '[]'); }catch(e){ return []; } }
+    function saveJSON(key, val){ localStorage.setItem(key, JSON.stringify(val)); }
+
+    async function sha256Hex(arrayBuffer){
+      const hashBuf = await crypto.subtle.digest('SHA-256', arrayBuffer);
+      const arr = Array.from(new Uint8Array(hashBuf));
+      return arr.map(b => b.toString(16).padStart(2,'0')).join('');
+    }
+
+    function fileToDataURL(file){
+      return new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = ()=>res(r.result);
+        r.onerror = rej;
+        r.readAsDataURL(file);
+      });
+    }
+
+    function renderReports(){
+      const list = loadJSON(KEY_REPORTS);
+      reportsEl.innerHTML = '';
+      list.forEach(r=>{
+        const div = document.createElement('div');
+        div.className = 'report-card';
+        div.innerHTML = `<img class="thumb" src="${r.photo}" alt="photo"><div class="small" style="margin-top:6px">${new Date(r.ts).toLocaleString()}</div><div class="small">${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}</div>`;
+        reportsEl.appendChild(div);
+      });
+    }
+
+    // ---------- login / UI ----------
+    loginBtn.addEventListener('click', ()=>{
+      const user = document.getElementById('userInput').value.trim();
+      const pass = document.getElementById('passInput').value.trim();
+      if(!user || !pass){ alert('Enter username & password'); return; }
+      localStorage.setItem(KEY_USER, JSON.stringify({user, ts:Date.now()}));
+      loginBox.classList.add('hidden');
+      appBox.classList.remove('hidden');
+      userArea.textContent = `Logged in as ${user}`;
+      initApp();
+    });
+
+    logoutBtn.addEventListener('click', ()=>{
+      // stop watch
+      if(watchId) navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+      localStorage.removeItem(KEY_USER);
+      loginBox.classList.remove('hidden');
+      appBox.classList.add('hidden');
+      userArea.textContent = '';
+      // destroy map to avoid leaks
+      if(map){ map.remove(); map = null; }
+    });
+
+    // ---------- init map ----------
+    function initApp(){
+      renderReports();
+      // create map
+      map = L.map('map').setView([20.5937,78.9629], 5);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(map);
+
+      // allow user to click map to set manual point
+      map.on('click', function(e){
+        manualPoint = {lat: e.latlng.lat, lng: e.latlng.lng};
+        selectedPointEl.textContent = `Manual: ${manualPoint.lat.toFixed(6)}, ${manualPoint.lng.toFixed(6)}`;
+        // show a marker for manual selection
+        if(window.manualMarker) { window.manualMarker.setLatLng([manualPoint.lat, manualPoint.lng]); }
+        else window.manualMarker = L.marker([manualPoint.lat, manualPoint.lng], {icon: L.icon({iconUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png', iconAnchor:[12,41]})}).addTo(map);
+      });
+
+      startLiveTracking();
+    }
+
+    // ---------- live tracking ----------
+    function startLiveTracking(){
+      if(!navigator.geolocation){ alert('Geolocation not supported'); return; }
+      // immediate start
+      watchId = navigator.geolocation.watchPosition(pos=>{
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const accuracy = pos.coords.accuracy || 0;
+        livePos = {lat,lng,accuracy};
+
+        coordsEl.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+        accuracyEl.textContent = `accuracy ${Math.round(accuracy)} m`;
+
+        // update marker + circle
+        if(userMarker){
+          userMarker.setLatLng([lat,lng]);
+        } else {
+          userMarker = L.circleMarker([lat,lng], {radius:8, fillColor:'#136aec', color:'#136aec', weight:1}).addTo(map).bindPopup('You');
+        }
+        if(accuracyCircle){
+          accuracyCircle.setLatLng([lat,lng]);
+          accuracyCircle.setRadius(accuracy);
+        } else {
+          accuracyCircle = L.circle([lat,lng], {radius:accuracy, color:'#136aec', fillColor:'#136aec', fillOpacity:0.2}).addTo(map);
+        }
+
+        // center on first fix only (so you can pan away later)
+        if(firstCenter){
+          map.setView([lat,lng], 16);
+          firstCenter = false;
+        }
+      }, err=>{
+        alert('GPS error: ' + err.message);
+      }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
+    }
+
+    // ---------- photo preview ----------
+    photoInput.addEventListener('change', ()=>{
+      const f = photoInput.files[0];
+      if(!f){ photoPreview.innerHTML = ''; return; }
+      const url = URL.createObjectURL(f);
+      photoPreview.innerHTML = `<img src="${url}" style="width:100%;border-radius:6px" />`;
+      // not revoking here — OK for demo; when you clear/submit revoke if needed
+    });
+
+    // ---------- submit report ----------
+    submitBtn.addEventListener('click', async ()=>{
+      // pick location: manualPoint if set, otherwise livePos
+      const point = manualPoint || livePos;
+      if(!point){ alert('Wait for GPS fix or click map to choose a point'); return; }
+
+      const file = photoInput.files[0];
+      if(!file){ alert('Please attach a photo'); return; }
+
+      // compute SHA-256 of file to prevent duplicate photos
+      try{
+        const buf = await file.arrayBuffer();
+        const hash = await sha256Hex(buf);
+        const existing = loadJSON(KEY_HASHES);
+        if(existing.includes(hash)){ alert('This photo (or identical file) was already submitted'); return; }
+
+        // convert file to data URL to store (demo). For production use cloud storage.
+        const dataUrl = await fileToDataURL(file);
+
+        // build report
+        const reports = loadJSON(KEY_REPORTS);
+        const rep = { lat: point.lat, lng: point.lng, photo: dataUrl, hash, ts: Date.now() };
+        reports.unshift(rep);
+        saveJSON(KEY_REPORTS, reports);
+
+        // store hash
+        existing.unshift(hash);
+        saveJSON(KEY_HASHES, existing);
+
+        // UI reset and render
+        photoInput.value = '';
+        photoPreview.innerHTML = '';
+        manualPoint = null;
+        if(window.manualMarker){ map.removeLayer(window.manualMarker); window.manualMarker = null; }
+        selectedPointEl.textContent = 'Using your live GPS by default';
+        renderReports();
+        alert('Report submitted — thank you!');
+      }catch(err){
+        console.error(err);
+        alert('Failed to submit (try a smaller photo).');
+      }
+    });
+
+    // ---------- boot if already logged in ----------
+    (function boot(){
+      const u = localStorage.getItem(KEY_USER);
+      if(u){
+        loginBox.classList.add('hidden');
+        appBox.classList.remove('hidden');
+        userArea.textContent = `Logged in`;
+        initApp();
+      }
+    })();
+  </script>
+</body>
+</html>
