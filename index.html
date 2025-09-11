@@ -103,8 +103,8 @@
     // ---------- map + tracking ----------
     let map, userMarker, accuracyCircle, watchId;
     let firstCenter = true;
-    let livePos = null; // {lat, lng, accuracy}
-    let manualPoint = null; // if user clicks map to choose another point
+    let livePos = null;
+    let manualPoint = null;
 
     // ---------- helpers ----------
     function loadJSON(key){ try{ return JSON.parse(localStorage.getItem(key) || '[]'); }catch(e){ return []; } }
@@ -131,7 +131,9 @@
       list.forEach(r=>{
         const div = document.createElement('div');
         div.className = 'report-card';
-        div.innerHTML = `<img class="thumb" src="${r.photo}" alt="photo"><div class="small" style="margin-top:6px">${new Date(r.ts).toLocaleString()}</div><div class="small">${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}</div>`;
+        div.innerHTML = `<img class="thumb" src="${r.photo}" alt="photo">
+                         <div class="small" style="margin-top:6px">${new Date(r.ts).toLocaleString()}</div>
+                         <div class="small">${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}</div>`;
         reportsEl.appendChild(div);
       });
     }
@@ -144,34 +146,29 @@
       localStorage.setItem(KEY_USER, JSON.stringify({user, ts:Date.now()}));
       loginBox.classList.add('hidden');
       appBox.classList.remove('hidden');
-      userArea.textContent = `Logged in as ${user}`;
+      userArea.textContent = Logged in as ${user};
       initApp();
     });
 
     logoutBtn.addEventListener('click', ()=>{
-      // stop watch
       if(watchId) navigator.geolocation.clearWatch(watchId);
       watchId = null;
       localStorage.removeItem(KEY_USER);
       loginBox.classList.remove('hidden');
       appBox.classList.add('hidden');
       userArea.textContent = '';
-      // destroy map to avoid leaks
       if(map){ map.remove(); map = null; }
     });
 
     // ---------- init map ----------
     function initApp(){
       renderReports();
-      // create map
       map = L.map('map').setView([20.5937,78.9629], 5);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(map);
 
-      // allow user to click map to set manual point
       map.on('click', function(e){
         manualPoint = {lat: e.latlng.lat, lng: e.latlng.lng};
-        selectedPointEl.textContent = `Manual: ${manualPoint.lat.toFixed(6)}, ${manualPoint.lng.toFixed(6)}`;
-        // show a marker for manual selection
+        selectedPointEl.textContent = Manual: ${manualPoint.lat.toFixed(6)}, ${manualPoint.lng.toFixed(6)};
         if(window.manualMarker) { window.manualMarker.setLatLng([manualPoint.lat, manualPoint.lng]); }
         else window.manualMarker = L.marker([manualPoint.lat, manualPoint.lng], {icon: L.icon({iconUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png', iconAnchor:[12,41]})}).addTo(map);
       });
@@ -182,17 +179,15 @@
     // ---------- live tracking ----------
     function startLiveTracking(){
       if(!navigator.geolocation){ alert('Geolocation not supported'); return; }
-      // immediate start
       watchId = navigator.geolocation.watchPosition(pos=>{
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
         const accuracy = pos.coords.accuracy || 0;
         livePos = {lat,lng,accuracy};
 
-        coordsEl.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
-        accuracyEl.textContent = `accuracy ${Math.round(accuracy)} m`;
+        coordsEl.textContent = ${lat.toFixed(6)}, ${lng.toFixed(6)};
+        accuracyEl.textContent = ±${Math.round(accuracy)} m;
 
-        // update marker + circle
         if(userMarker){
           userMarker.setLatLng([lat,lng]);
         } else {
@@ -205,7 +200,6 @@
           accuracyCircle = L.circle([lat,lng], {radius:accuracy, color:'#136aec', fillColor:'#136aec', fillOpacity:0.2}).addTo(map);
         }
 
-        // center on first fix only (so you can pan away later)
         if(firstCenter){
           map.setView([lat,lng], 16);
           firstCenter = false;
@@ -215,65 +209,121 @@
       }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
     }
 
+    // ---------- confetti + rewards ----------
+    const messages = [
+      "🎉 Wow! You're making the world cleaner!",
+      "🌟 Amazing! Keep up the great work!",
+      "💚 Thanks for caring about your community!",
+      "🔥 You're a cleanup hero!",
+      "👏 Fantastic! Keep reporting and inspiring others!"
+    ];
+
+    function launchConfetti() {
+      const canvas = document.createElement("canvas");
+      canvas.style.position = "fixed";
+      canvas.style.top = "0";
+      canvas.style.left = "0";
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+      canvas.style.pointerEvents = "none";
+      document.body.appendChild(canvas);
+
+      const ctx = canvas.getContext("2d");
+      const confettiPieces = [];
+      const colors = ["#fce18a", "#ff726d", "#b48def", "#f4306d", "#34d1bf"];
+
+      for (let i = 0; i < 150; i++) {
+        confettiPieces.push({
+          x: Math.random() * window.innerWidth,
+          y: Math.random() * window.innerHeight - window.innerHeight,
+          size: Math.random() * 8 + 2,
+          color: colors[Math.floor(Math.random() * colors.length)],
+          speed: Math.random() * 3 + 2,
+          rotation: Math.random() * 360
+        });
+      }
+
+      function drawConfetti() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        confettiPieces.forEach(p => {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate((p.rotation * Math.PI) / 180);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
+          ctx.restore();
+          p.y += p.speed;
+          p.rotation += 2;
+          if (p.y > window.innerHeight) p.y = -10;
+        });
+        requestAnimationFrame(drawConfetti);
+      }
+
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      drawConfetti();
+
+      setTimeout(() => {
+        document.body.removeChild(canvas);
+      }, 3000);
+    }
+
     // ---------- photo preview ----------
     photoInput.addEventListener('change', ()=>{
       const f = photoInput.files[0];
       if(!f){ photoPreview.innerHTML = ''; return; }
       const url = URL.createObjectURL(f);
-      photoPreview.innerHTML = `<img src="${url}" style="width:100%;border-radius:6px" />`;
-      // not revoking here — OK for demo; when you clear/submit revoke if needed
+      photoPreview.innerHTML = <img src="${url}" style="width:100%;border-radius:6px" />;
     });
 
     // ---------- submit report ----------
     submitBtn.addEventListener('click', async ()=>{
-      // pick location: manualPoint if set, otherwise livePos
       const point = manualPoint || livePos;
       if(!point){ alert('Wait for GPS fix or click map to choose a point'); return; }
 
       const file = photoInput.files[0];
       if(!file){ alert('Please attach a photo'); return; }
 
-      // compute SHA-256 of file to prevent duplicate photos
       try{
         const buf = await file.arrayBuffer();
         const hash = await sha256Hex(buf);
         const existing = loadJSON(KEY_HASHES);
-        if(existing.includes(hash)){ alert('This photo (or identical file) was already submitted'); return; }
+        if(existing.includes(hash)){ alert('This photo was already submitted'); return; }
 
-        // convert file to data URL to store (demo). For production use cloud storage.
         const dataUrl = await fileToDataURL(file);
-
-        // build report
         const reports = loadJSON(KEY_REPORTS);
         const rep = { lat: point.lat, lng: point.lng, photo: dataUrl, hash, ts: Date.now() };
         reports.unshift(rep);
         saveJSON(KEY_REPORTS, reports);
 
-        // store hash
         existing.unshift(hash);
         saveJSON(KEY_HASHES, existing);
 
-        // UI reset and render
         photoInput.value = '';
         photoPreview.innerHTML = '';
         manualPoint = null;
         if(window.manualMarker){ map.removeLayer(window.manualMarker); window.manualMarker = null; }
         selectedPointEl.textContent = 'Using your live GPS by default';
         renderReports();
-        alert('Report submitted — thank you!');
+
+        // 🎉 Rewards here
+        const randomMessage = messages[Math.floor(Math.random() * messages.length)];
+        launchConfetti();
+        setTimeout(() => { alert(randomMessage); }, 500);
+
       }catch(err){
         console.error(err);
         alert('Failed to submit (try a smaller photo).');
       }
     });
 
-    // ---------- boot if already logged in ----------
+    // ---------- boot ----------
     (function boot(){
       const u = localStorage.getItem(KEY_USER);
       if(u){
         loginBox.classList.add('hidden');
         appBox.classList.remove('hidden');
-        userArea.textContent = `Logged in`;
+        userArea.textContent = Logged in;
         initApp();
       }
     })();
